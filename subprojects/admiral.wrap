@@ -1,0 +1,5 @@
+[wrap-git]
+url = https://github.com/DiamonDinoia/admiral.git
+revision = 1d5d74d8eab312548cf6e116a0793b745bfb3080
+depth = 1
+diff_files = admiral-stub.patch

@@ -3,7 +3,7 @@ from typing import Final
 from numpy._pytesttester import PytestTester
 
 from ._helper import fftfreq, fftshift, ifftshift, rfftfreq
-from ._pocketfft import (
+from ._admiral import (
     fft,
     fft2,
     fftn,

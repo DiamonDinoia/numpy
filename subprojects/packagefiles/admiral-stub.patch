@@ -1,0 +1,9 @@
+diff --git a/meson.build b/meson.build
+new file mode 100644
+index 0000000..2e5e25e
+--- /dev/null
++++ b/meson.build
+@@ -0,0 +1,3 @@
++# Download-only stub: admiral builds itself with CMake via the custom_target
++# in numpy/fft/meson.build; this stub lets subproject('admiral') succeed.
++project('admiral-subproject-stub', 'cpp')

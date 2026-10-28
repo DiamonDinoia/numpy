@@ -207,3 +207,6 @@ tools/swig/test/Vector_wrap.cxx
 tools/swig/test/Array.py
 .openblas
 numpy/_distributor_init_local.py
+
+# meson wrap checkout of the Admiral FFT engine
+/subprojects/admiral/

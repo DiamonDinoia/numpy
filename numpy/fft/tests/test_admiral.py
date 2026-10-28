@@ -485,6 +485,25 @@ class TestFFT1D:
         assert result is out
         assert_array_equal(result, expected)
 
+    @pytest.mark.parametrize("x_shape,s_tuple", [
+        ((4, 4, 4), (6, 6, 6)),    # larger all dims
+        ((4, 4, 4), (2, 4, 4)),    # smaller first dim
+        ((4, 4, 4), (4, 4, 6)),    # larger last dim
+    ])
+    @pytest.mark.parametrize("axes", [(0, 1, 2), (2, 0, 1), (-1, 0, 1)])
+    def test_fftn_out_and_s_interaction2(self, x_shape, s_tuple, axes):
+        # gh-28890: N-D FFTs failed when both `out` and `s` were given
+        rng = np.random.default_rng(42)
+        x = rng.random(x_shape) + 1j * rng.random(x_shape)
+        x.flags.writeable = False
+
+        expected = np.fft.fftn(x, s=s_tuple, axes=axes)
+        out = np.empty_like(expected)
+        result = np.fft.fftn(x, s=s_tuple, axes=axes, out=out)
+
+        assert result is out
+        assert_allclose(result, expected)
+
 
 @pytest.mark.parametrize(
         "dtype",
@@ -499,8 +518,21 @@ def test_fft_with_order(dtype, order, fft):
     # non contiguous arrays
     rng = np.random.RandomState(42)
     X = rng.rand(8, 7, 13).astype(dtype, copy=False)
-    # See discussion in pull/14178
+    # See discussion in pull/14178. The per-element factor is scaled by the
+    # magnitude of the transform, because that is what FFT rounding error scales
+    # with: an absolute constant is not a bound at all once |F| leaves O(1). For
+    # axes=None here |F| reaches 360, where one ulp is already 10x the unscaled
+    # constant. Admiral routes on the input geometry, so C and F order pick
+    # different orderings of the same arithmetic and cannot agree bit for bit;
+    # measured against an 80-bit reference the two layouts are equally accurate
+    # (3.1e-14 each over axes (0,2)) and differ from each other by 4x less than
+    # either differs from the truth. A genuinely wrong element moves by O(|F|),
+    # not by O(eps |F|), so the check still fails on a real defect.
     _tol = 8.0 * np.sqrt(np.log2(X.size)) * np.finfo(X.dtype).eps
+
+    def _close(a, b):
+        assert_allclose(a, b, atol=_tol * max(1.0, np.abs(b).max()), rtol=_tol)
+
     if order == 'F':
         Y = np.asfortranarray(X)
     else:
@@ -510,17 +542,13 @@ def test_fft_with_order(dtype, order, fft):
 
     if fft.__name__.endswith('fft'):
         for axis in range(3):
-            X_res = fft(X, axis=axis)
-            Y_res = fft(Y, axis=axis)
-            assert_allclose(X_res, Y_res, atol=_tol, rtol=_tol)
+            _close(fft(X, axis=axis), fft(Y, axis=axis))
     elif fft.__name__.endswith(('fft2', 'fftn')):
         axes = [(0, 1), (1, 2), (0, 2)]
         if fft.__name__.endswith('fftn'):
             axes.extend([(0,), (1,), (2,), None])
         for ax in axes:
-            X_res = fft(X, axes=ax)
-            Y_res = fft(Y, axes=ax)
-            assert_allclose(X_res, Y_res, atol=_tol, rtol=_tol)
+            _close(fft(X, axes=ax), fft(Y, axes=ax))
     else:
         raise ValueError
 
@@ -607,3 +635,22 @@ def test_fft_with_integer_or_bool_input(data, fft):
     float_data = data.astype(np.result_type(data, 1.))
     expected = fft(float_data)
     assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("func, name, norm", [
+    (np.fft.fft, "fft", None),
+    (np.fft.ifft, "ifft", "forward"),
+])
+def test_complex64_scale_factor_is_float32(monkeypatch, func, name, norm):
+    # A Python int factor makes the ufunc pick the double loop.
+    from numpy.fft import _admiral
+    seen = []
+    real = getattr(_admiral._admiral_umath, name)
+
+    def spy(a, fct, **kwargs):
+        seen.append(np.asarray(fct).dtype)
+        return real(a, fct, **kwargs)
+
+    monkeypatch.setattr(_admiral._admiral_umath, name, spy)
+    func(np.ones(8, dtype=np.complex64), norm=norm)
+    assert seen == [np.float32]

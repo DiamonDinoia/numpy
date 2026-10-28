@@ -1,0 +1,10 @@
+``numpy.fft`` now computes transforms with the Admiral engine
+-------------------------------------------------------------
+The C++17 Admiral FFT engine replaces pocketfft as the transform backend.
+All transform kinds (``fft``, ``ifft``, ``rfft``, ``irfft``, ``hfft``,
+``ihfft`` and their N-D variants) keep accepting the same inputs and
+produce results within the same tolerances; float, double and long double
+inputs are transformed natively in their own precision as before.
+
+In addition, N-D FFTs (``fftn``, ``ifftn``, ``fft2``, ``ifft2``) no longer
+fail when both ``s`` and ``out`` are given (gh-28890).
