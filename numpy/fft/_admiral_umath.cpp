@@ -17,9 +17,7 @@
 #include <Python.h>
 #include <assert.h>
 
-#include <cstdint>
 #include <cstring>
-#include <unordered_map>
 #include <vector>
 
 #include "numpy/arrayobject.h"
@@ -30,76 +28,11 @@
 #include <admiral/admiral.hpp>
 
 /*
- * Admiral plans pay their route planner (float/double) and twiddle tables up
- * front, so repeat transforms of one size reuse plans from these caches.
- * They are thread_local: Admiral plans are const but not reentrant, and
- * ufuncs can run on several threads at once. Bounded by a simple
- * clear-on-full rule. nthreads=1: ufunc inner loops must stay serial.
+ * Every gufunc call builds its plan in local scope and drops it on return.
+ * This file holds no shared plan storage of any kind. The effort is
+ * estimate: the route comes from the fitted cost model. nthreads is 0:
+ * admiral picks its worker count from the fitted thread cost model.
  */
-constexpr size_t plan_cache_cap = 64;
-
-template <typename Cache, typename... Args>
-static const typename Cache::mapped_type &
-cached_plan(Cache &cache, const typename Cache::key_type &key, Args&&... args)
-{
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        if (cache.size() >= plan_cache_cap) {
-            cache.clear();
-        }
-        it = cache.try_emplace(key, std::forward<Args>(args)...).first;
-    }
-    return it->second;
-}
-
-template <typename T>
-static const admiral::plan<T> &
-cached_c2c_plan(size_t n)
-{
-    static thread_local std::unordered_map<size_t, admiral::plan<T>> cache;
-    return cached_plan(cache, n, n, admiral::options{.nthreads = 1});
-}
-
-template <typename T>
-static const admiral::plan_r2c<T> &
-cached_r2c_plan(size_t n)
-{
-    static thread_local std::unordered_map<size_t, admiral::plan_r2c<T>> cache;
-    return cached_plan(cache, n, n, admiral::options{.nthreads = 1});
-}
-
-/* Key for the strides_plan cache: the line length and all six geometry numbers. */
-struct strides_key {
-    size_t len, nbatch, in_stride, in_dist, out_stride, out_dist;
-    bool operator==(const strides_key &o) const {
-        return len == o.len && nbatch == o.nbatch && in_stride == o.in_stride &&
-               in_dist == o.in_dist && out_stride == o.out_stride &&
-               out_dist == o.out_dist;
-    }
-};
-
-struct strides_key_hash {
-    size_t operator()(const strides_key &k) const {
-        /* Six size_ts, mixed down; collisions only cost a plan rebuild. */
-        std::uint64_t h = k.len;
-        h = h * UINT64_C(0x9E3779B97F4A7C15) ^ k.nbatch;
-        h = h * UINT64_C(0x9E3779B97F4A7C15) ^ k.in_stride;
-        h = h * UINT64_C(0x9E3779B97F4A7C15) ^ k.in_dist;
-        h = h * UINT64_C(0x9E3779B97F4A7C15) ^ k.out_stride;
-        h = h * UINT64_C(0x9E3779B97F4A7C15) ^ k.out_dist;
-        return (size_t)(h ^ (h >> 32));
-    }
-};
-
-template <typename T>
-static const admiral::strides_plan<T> &
-cached_strides_plan(const strides_key &key)
-{
-    static thread_local std::unordered_map<strides_key, admiral::strides_plan<T>,
-                                           strides_key_hash> cache;
-    return cached_plan(cache, key, key.len, key.nbatch, key.in_stride, key.in_dist,
-                       key.out_stride, key.out_dist, admiral::options{.nthreads = 1});
-}
 
 /*
  * In order to ensure that C++ exceptions are converted to Python
@@ -194,16 +127,17 @@ fft_loop(char **args, npy_intp const *dimensions, npy_intp const *steps,
         const npy_intp cs = (npy_intp)sizeof(std::complex<T>);
         if (nin == nout && n_outer > 0 && sf == 0 &&
                 si > 0 && so > 0 && step_in > 0 && step_out > 0) {
-            const strides_key key{nout, (size_t)n_outer,
-                                (size_t)(step_in / cs), (size_t)(si / cs),
-                                (size_t)(step_out / cs), (size_t)(so / cs)};
             if (getenv("ADM_VERBOSE"))
                 fprintf(stderr,
                         "fft_loop lines: nout=%zu n_outer=%zu si=%ld so=%ld pin=%ld pout=%ld sf=%ld ip=%p op=%p dir=%d fct=%g\n",
                         nout, n_outer, (long)si, (long)so, (long)step_in,
                         (long)step_out, (long)sf, (void*)ip, (void*)op,
                         (int)direction, (double)*(T *)fp);
-            const auto &lp = cached_strides_plan<T>(key);
+            admiral::strides_plan<T> lp(nout, (size_t)n_outer,
+                                        (size_t)(step_in / cs), (size_t)(si / cs),
+                                        (size_t)(step_out / cs), (size_t)(so / cs),
+                                        admiral::options{.nthreads = 0,
+                                                          .eff = admiral::effort::estimate});
             if (direction) {
                 lp.forward((const std::complex<T> *)ip, (std::complex<T> *)op,
                            *(T *)fp);
@@ -216,7 +150,9 @@ fft_loop(char **args, npy_intp const *dimensions, npy_intp const *steps,
         }
     }
 
-    const auto &plan = cached_c2c_plan<T>(nout);
+    admiral::plan<T> plan(nout,
+                          admiral::options{.nthreads = 0,
+                                            .eff = admiral::effort::estimate});
     auto buffered = (step_out != (npy_intp)sizeof(std::complex<T>));
     std::vector<std::complex<T>> buff(buffered ? nout : 0);
     for (size_t i = 0; i < n_outer; i++, ip += si, fp += sf, op += so) {
@@ -256,7 +192,9 @@ rfft_impl(char **args, npy_intp const *dimensions, npy_intp const *steps,
      * feeds the engine directly; anything else is staged contiguous (and
      * zero-padded to npts). The spectrum lands in the output or a buffer.
      */
-    const auto &plan = cached_r2c_plan<T>(npts);
+    admiral::plan_r2c<T> plan(npts,
+                              admiral::options{.nthreads = 0,
+                                                .eff = admiral::effort::estimate});
     auto buffered = (step_out != (npy_intp)sizeof(std::complex<T>));
     std::vector<std::complex<T>> obuff(buffered ? nout : 0);
     std::vector<T> ibuff(step_in == (npy_intp)sizeof(T) && nin >= npts ? 0 : npts);
@@ -322,7 +260,9 @@ irfft_loop(char **args, npy_intp const *dimensions, npy_intp const *steps, void 
      * nout) are dropped, matching the historical packing semantics.
      */
     const size_t nspec = nout / 2 + 1;
-    const auto &plan = cached_r2c_plan<T>(nout);
+    admiral::plan_r2c<T> plan(nout,
+                              admiral::options{.nthreads = 0,
+                                                .eff = admiral::effort::estimate});
     auto buffered = (step_out != (ptrdiff_t)sizeof(T));
     std::vector<T> obuff(buffered ? nout : 0);
     std::vector<std::complex<T>> spec(nspec);
