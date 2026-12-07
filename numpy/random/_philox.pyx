@@ -6,54 +6,227 @@ import numpy as np
 cimport numpy as np
 
 from libc.stdint cimport uint32_t, uint64_t
-from ._common cimport uint64_to_double, int_to_array, wrap_int
-from numpy.random cimport BitGenerator
+from ._common cimport int_to_array, wrap_int
+from numpy.random cimport BitGenerator, bitgen_t
 
-__all__ = ['Philox']
+__all__ = ['Philox', 'Philox4x32', 'Philox2x32', 'Philox2x64']
 
 np.import_array()
 
-cdef int PHILOX_BUFFER_SIZE=4
-
 cdef extern from 'src/philox/philox.h':
-    struct s_r123array2x64:
-        uint64_t v[2]
+    ctypedef struct npy_philox:
+        pass
 
-    struct s_r123array4x64:
-        uint64_t v[4]
-
-    ctypedef s_r123array4x64 r123array4x64
-    ctypedef s_r123array2x64 r123array2x64
-
-    ctypedef r123array4x64 philox4x64_ctr_t
-    ctypedef r123array2x64 philox4x64_key_t
-
-    struct s_philox_state:
-        philox4x64_ctr_t *ctr
-        philox4x64_key_t *key
-        int buffer_pos
-        uint64_t *buffer
-        int has_uint32
-        uint32_t uinteger
-
-    ctypedef s_philox_state philox_state
-
-    uint64_t philox_next64(philox_state *state)  noexcept nogil
-    uint32_t philox_next32(philox_state *state)  noexcept nogil
-    void philox_jump(philox_state *state)
-    void philox_advance(uint64_t *step, philox_state *state)
+    npy_philox *npy_philox_new(int number, int width)
+    void npy_philox_free(npy_philox *p)
+    void npy_philox_bitgen(npy_philox *p, bitgen_t *bitgen)
+    void npy_philox_get_state(const npy_philox *p, uint64_t *ctr, uint64_t *key,
+                              uint64_t *buffer, int *buffer_pos,
+                              int *has_uint32, uint32_t *uinteger)
+    void npy_philox_set_state(npy_philox *p, const uint64_t *ctr,
+                              const uint64_t *key, const uint64_t *buffer,
+                              int buffer_pos, int has_uint32, uint32_t uinteger)
 
 
-cdef uint64_t philox_uint64(void*st) noexcept nogil:
-    return philox_next64(<philox_state *> st)
+cdef class _PhiloxBase(BitGenerator):
+    """
+    Philox-NxW-10 on the simdrng SIMD kernels; the subclasses fix N and W.
 
-cdef uint32_t philox_uint32(void *st) noexcept nogil:
-    return philox_next32(<philox_state *> st)
+    The state is a counter of N words and a key of N/2 words, each W bits.
+    The counter goes up by 1 for each block of N*W/64 64-bit values.
+    """
+    cdef npy_philox *rng_state
+    cdef int number
+    cdef int width
 
-cdef double philox_double(void*st) noexcept nogil:
-    return uint64_to_double(philox_next64(<philox_state *> st))
+    def __dealloc__(self):
+        npy_philox_free(self.rng_state)
 
-cdef class Philox(BitGenerator):
+    cdef _setup(self, seed, counter, key, int number, int width):
+        if seed is not None and key is not None:
+            raise ValueError('seed and key cannot be both used')
+        BitGenerator.__init__(self, seed)
+        npy_philox_free(self.rng_state)
+        self.rng_state = npy_philox_new(number, width)
+        if self.rng_state == NULL:
+            raise MemoryError
+        self.number = number
+        self.width = width
+        npy_philox_bitgen(self.rng_state, &self._bitgen)
+        word = np.uint64 if width == 64 else np.uint32
+        if key is not None:
+            key = int_to_array(key, 'key', number // 2 * width, width)
+        else:
+            key = self._seed_seq.generate_state(number // 2, word)
+        counter = 0 if counter is None else counter
+        counter = int_to_array(counter, 'counter', number * width, width)
+        self._set_state(counter, key, 0, self._block_values(), 0, 0)
+
+    cdef int _block_values(self):
+        return self.number * self.width // 64
+
+    cdef _set_state(self, counter, key, buffer, int buffer_pos,
+                    int has_uint32, uint32_t uinteger):
+        cdef np.ndarray ctr_a = np.zeros(4, dtype=np.uint64)
+        cdef np.ndarray key_a = np.zeros(2, dtype=np.uint64)
+        cdef np.ndarray buffer_a = np.zeros(4, dtype=np.uint64)
+        ctr_a[:self.number] = counter
+        key_a[:self.number // 2] = key
+        buffer_a[:self._block_values()] = buffer
+        with self.lock:
+            npy_philox_set_state(self.rng_state, <uint64_t *> ctr_a.data,
+                                 <uint64_t *> key_a.data,
+                                 <uint64_t *> buffer_a.data, buffer_pos,
+                                 has_uint32, uinteger)
+
+    @property
+    def state(self):
+        """
+        Get or set the PRNG state
+
+        Returns
+        -------
+        state : dict
+            Dictionary containing the information required to describe the
+            state of the PRNG. The returned dictionary is a new object, not a
+            view of the generator's internal state: later changes to the
+            generator do not affect it, and modifying it does not affect the
+            generator, so it can be stored and passed back to the setter
+            without copying.
+        """
+        cdef np.ndarray ctr = np.empty(4, dtype=np.uint64)
+        cdef np.ndarray key = np.empty(2, dtype=np.uint64)
+        cdef np.ndarray buffer = np.empty(4, dtype=np.uint64)
+        cdef int buffer_pos, has_uint32
+        cdef uint32_t uinteger
+        with self.lock:
+            npy_philox_get_state(self.rng_state, <uint64_t *> ctr.data,
+                                 <uint64_t *> key.data,
+                                 <uint64_t *> buffer.data, &buffer_pos,
+                                 &has_uint32, &uinteger)
+        word = np.uint64 if self.width == 64 else np.uint32
+        state = {'counter': ctr[:self.number].astype(word),
+                 'key': key[:self.number // 2].astype(word)}
+        return {'bit_generator': self.__class__.__name__,
+                'state': state,
+                'buffer': buffer[:self._block_values()].copy(),
+                'buffer_pos': buffer_pos,
+                'has_uint32': has_uint32,
+                'uinteger': uinteger}
+
+    @state.setter
+    def state(self, value):
+        if not isinstance(value, dict):
+            raise TypeError('state must be a dict')
+        bitgen = value.get('bit_generator', '')
+        if bitgen != self.__class__.__name__:
+            raise ValueError(f'state must be for a {self.__class__.__name__} PRNG')
+        buffer_pos = operator.index(value['buffer_pos'])
+        if buffer_pos < 1 or buffer_pos > self._block_values():
+            raise ValueError(f'buffer_pos must be between 1 and {self._block_values()}')
+        self._set_state(value['state']['counter'], value['state']['key'],
+                        value['buffer'], buffer_pos,
+                        value['has_uint32'], value['uinteger'])
+
+    cdef jump_inplace(self, iter):
+        """
+        Jump state in-place
+
+        Not part of public API
+
+        Parameters
+        ----------
+        iter : integer, positive
+            Number of times to jump the state of the rng.
+        """
+        self.advance(iter * int(2 ** (self.number * self.width // 2)))
+
+    def jumped(self, jumps=1):
+        """
+        jumped(jumps=1)
+
+        Returns a new bit generator with the state jumped
+
+        The state of the returned bit generator is jumped as-if
+        (2**(N*W/2)) * jumps random numbers have been generated.
+
+        Parameters
+        ----------
+        jumps : integer, positive
+            Number of times to jump the state of the bit generator returned
+
+        Returns
+        -------
+        bit_generator : same class as self
+            New instance of generator jumped iter times
+        """
+        cdef _PhiloxBase bit_generator
+
+        bit_generator = self.__class__()
+        bit_generator.state = self.state
+        bit_generator.jump_inplace(jumps)
+
+        return bit_generator
+
+    def advance(self, delta):
+        """
+        advance(delta)
+
+        Advance the underlying RNG as-if delta draws have occurred.
+
+        Parameters
+        ----------
+        delta : integer, positive
+            Number of draws to advance the RNG. Must be less than the
+            size state variable in the underlying RNG.
+
+        Returns
+        -------
+        self : Philox
+            RNG advanced delta steps
+
+        Notes
+        -----
+        Advancing an RNG updates the underlying RNG state as-if a given
+        number of calls to the underlying RNG have been made. In general
+        there is not a one-to-one relationship between the number output
+        random values from a particular distribution and the number of
+        draws from the core RNG.  This occurs for two reasons:
+
+        * The random values are simulated using a rejection-based method
+          and so, on average, more than one value from the underlying
+          RNG is required to generate a single draw.
+        * The number of bits required to generate a simulated value
+          differs from the number of bits generated by the underlying
+          RNG.  For example, two 16-bit integer values can be simulated
+          from a single draw of a 32-bit RNG.
+
+        Advancing the RNG state resets any pre-computed random numbers.
+        This is required to ensure exact reproducibility.
+        """
+        cdef np.ndarray ctr = np.empty(4, dtype=np.uint64)
+        cdef np.ndarray key = np.empty(2, dtype=np.uint64)
+        cdef np.ndarray buffer = np.empty(4, dtype=np.uint64)
+        cdef int buffer_pos, has_uint32
+        cdef uint32_t uinteger
+        bits = self.number * self.width
+        delta = wrap_int(delta, bits)
+        with self.lock:
+            npy_philox_get_state(self.rng_state, <uint64_t *> ctr.data,
+                                 <uint64_t *> key.data,
+                                 <uint64_t *> buffer.data, &buffer_pos,
+                                 &has_uint32, &uinteger)
+            counter = sum(int(ctr[i]) << (self.width * i)
+                          for i in range(self.number))
+            counter = wrap_int(counter + delta, bits)
+            counter = int_to_array(counter, 'counter', bits, self.width)
+            # Advancing drops the buffered values, as numpy's Philox always did.
+            self._set_state(counter, key[:self.number // 2], 0,
+                            self._block_values(), 0, 0)
+        return self
+
+
+cdef class Philox(_PhiloxBase):
     # the first line is used to populate `__text_signature__`
     """Philox(seed=None, counter=None, key=None)\n--
 
@@ -161,185 +334,46 @@ cdef class Philox(BitGenerator):
            the International Conference for High Performance Computing,
            Networking, Storage and Analysis (SC11), New York, NY: ACM, 2011.
     """
-    cdef philox_state rng_state
-    cdef philox4x64_key_t philox_key
-    cdef philox4x64_ctr_t philox_ctr
 
     def __init__(self, seed=None, counter=None, key=None):
-        if seed is not None and key is not None:
-            raise ValueError('seed and key cannot be both used')
-        BitGenerator.__init__(self, seed)
-        self.rng_state.ctr = &self.philox_ctr
-        self.rng_state.key = &self.philox_key
-        if key is not None:
-            key = int_to_array(key, 'key', 128, 64)
-            for i in range(2):
-                self.rng_state.key.v[i] = key[i]
-            # The seed sequence is invalid.
-            self._seed_seq = None
-        else:
-            key = self._seed_seq.generate_state(2, np.uint64)
-            for i in range(2):
-                self.rng_state.key.v[i] = key[i]
-        counter = 0 if counter is None else counter
-        counter = int_to_array(counter, 'counter', 256, 64)
-        for i in range(4):
-            self.rng_state.ctr.v[i] = counter[i]
+        self._setup(seed, counter, key, 4, 64)
 
-        self._reset_state_variables()
 
-        self._bitgen.state = <void *>&self.rng_state
-        self._bitgen.next_uint64 = &philox_uint64
-        self._bitgen.next_uint32 = &philox_uint32
-        self._bitgen.next_double = &philox_double
-        self._bitgen.next_raw = &philox_uint64
+cdef class Philox4x32(_PhiloxBase):
+    # the first line is used to populate `__text_signature__`
+    """Philox4x32(seed=None, counter=None, key=None)\n--
 
-    cdef _reset_state_variables(self):
-        cdef philox_state *rng_state = &self.rng_state
+    BitGenerator for Philox4x32-10: four 32-bit counter words, a 64-bit key.
 
-        rng_state[0].has_uint32 = 0
-        rng_state[0].uinteger = 0
-        rng_state[0].buffer_pos = PHILOX_BUFFER_SIZE
-        for i in range(PHILOX_BUFFER_SIZE):
-            rng_state[0].buffer[i] = 0
+    Same interface as `Philox`. `jumped` advances the counter by
+    :math:`2^{64}` blocks. A fixed ``seed`` always produces the same stream.
+    """
+    def __init__(self, seed=None, counter=None, key=None):
+        self._setup(seed, counter, key, 4, 32)
 
-    @property
-    def state(self):
-        """
-        Get or set the PRNG state
 
-        Returns
-        -------
-        state : dict
-            Dictionary containing the information required to describe the
-            state of the PRNG. The returned dictionary is a new object, not a
-            view of the generator's internal state: later changes to the
-            generator do not affect it, and modifying it does not affect the
-            generator, so it can be stored and passed back to the setter
-            without copying.
-        """
-        ctr = np.empty(4, dtype=np.uint64)
-        key = np.empty(2, dtype=np.uint64)
-        buffer = np.empty(PHILOX_BUFFER_SIZE, dtype=np.uint64)
-        with self.lock:
-            for i in range(4):
-                ctr[i] = self.rng_state.ctr.v[i]
-                if i < 2:
-                    key[i] = self.rng_state.key.v[i]
-            for i in range(PHILOX_BUFFER_SIZE):
-                buffer[i] = self.rng_state.buffer[i]
+cdef class Philox2x32(_PhiloxBase):
+    # the first line is used to populate `__text_signature__`
+    """Philox2x32(seed=None, counter=None, key=None)\n--
 
-            state = {'counter': ctr, 'key': key}
-            return {'bit_generator': self.__class__.__name__,
-                    'state': state,
-                    'buffer': buffer,
-                    'buffer_pos': self.rng_state.buffer_pos,
-                    'has_uint32': self.rng_state.has_uint32,
-                    'uinteger': self.rng_state.uinteger}
+    BitGenerator for Philox2x32-10: two 32-bit counter words, a 32-bit key.
 
-    @state.setter
-    def state(self, value):
-        if not isinstance(value, dict):
-            raise TypeError('state must be a dict')
-        bitgen = value.get('bit_generator', '')
-        if bitgen != self.__class__.__name__:
-            raise ValueError(f'state must be for a {self.__class__.__name__} PRNG')
-        with self.lock:
-            for i in range(4):
-                self.rng_state.ctr.v[i] = <uint64_t> value['state']['counter'][i]
-                if i < 2:
-                    self.rng_state.key.v[i] = <uint64_t> value['state']['key'][i]
-            for i in range(PHILOX_BUFFER_SIZE):
-                self.rng_state.buffer[i] = <uint64_t> value['buffer'][i]
+    Same interface as `Philox`. The 64-bit counter gives a period of
+    :math:`2^{64}` values. `jumped` advances the counter by :math:`2^{32}`
+    blocks. A fixed ``seed`` always produces the same stream.
+    """
+    def __init__(self, seed=None, counter=None, key=None):
+        self._setup(seed, counter, key, 2, 32)
 
-            self.rng_state.has_uint32 = value['has_uint32']
-            self.rng_state.uinteger = value['uinteger']
-            buffer_pos = operator.index(value['buffer_pos'])
-            if buffer_pos < 1 or buffer_pos > PHILOX_BUFFER_SIZE:
-                raise ValueError(f'buffer_pos must be between 1 and {PHILOX_BUFFER_SIZE}')
-            self.rng_state.buffer_pos = buffer_pos
 
-    cdef jump_inplace(self, iter):
-        """
-        Jump state in-place
+cdef class Philox2x64(_PhiloxBase):
+    # the first line is used to populate `__text_signature__`
+    """Philox2x64(seed=None, counter=None, key=None)\n--
 
-        Not part of public API
+    BitGenerator for Philox2x64-10: two 64-bit counter words, a 64-bit key.
 
-        Parameters
-        ----------
-        iter : integer, positive
-            Number of times to jump the state of the rng.
-        """
-        self.advance(iter * int(2 ** 128))
-
-    def jumped(self, jumps=1):
-        """
-        jumped(jumps=1)
-
-        Returns a new bit generator with the state jumped
-
-        The state of the returned bit generator is jumped as-if
-        (2**128) * jumps random numbers have been generated.
-
-        Parameters
-        ----------
-        jumps : integer, positive
-            Number of times to jump the state of the bit generator returned
-
-        Returns
-        -------
-        bit_generator : Philox
-            New instance of generator jumped iter times
-        """
-        cdef Philox bit_generator
-
-        bit_generator = self.__class__()
-        bit_generator.state = self.state
-        bit_generator.jump_inplace(jumps)
-
-        return bit_generator
-
-    def advance(self, delta):
-        """
-        advance(delta)
-
-        Advance the underlying RNG as-if delta draws have occurred.
-
-        Parameters
-        ----------
-        delta : integer, positive
-            Number of draws to advance the RNG. Must be less than the
-            size state variable in the underlying RNG.
-
-        Returns
-        -------
-        self : Philox
-            RNG advanced delta steps
-
-        Notes
-        -----
-        Advancing an RNG updates the underlying RNG state as-if a given
-        number of calls to the underlying RNG have been made. In general
-        there is not a one-to-one relationship between the number output
-        random values from a particular distribution and the number of
-        draws from the core RNG.  This occurs for two reasons:
-
-        * The random values are simulated using a rejection-based method
-          and so, on average, more than one value from the underlying
-          RNG is required to generate a single draw.
-        * The number of bits required to generate a simulated value
-          differs from the number of bits generated by the underlying
-          RNG.  For example, two 16-bit integer values can be simulated
-          from a single draw of a 32-bit RNG.
-
-        Advancing the RNG state resets any pre-computed random numbers.
-        This is required to ensure exact reproducibility.
-        """
-        delta = wrap_int(delta, 256)
-
-        cdef np.ndarray delta_a
-        delta_a = int_to_array(delta, 'step', 256, 64)
-        with self.lock:
-            philox_advance(<uint64_t *> delta_a.data, &self.rng_state)
-            self._reset_state_variables()
-        return self
+    Same interface as `Philox`. `jumped` advances the counter by
+    :math:`2^{64}` blocks. A fixed ``seed`` always produces the same stream.
+    """
+    def __init__(self, seed=None, counter=None, key=None):
+        self._setup(seed, counter, key, 2, 64)

@@ -1,8 +1,10 @@
+from ._chacha import ChaCha
 from ._generator import Generator
 from ._mt19937 import MT19937
 from ._pcg64 import PCG64, PCG64DXSM
-from ._philox import Philox
+from ._philox import Philox, Philox2x32, Philox2x64, Philox4x32
 from ._sfc64 import SFC64
+from ._xoshiro256 import Xoshiro256
 from .bit_generator import BitGenerator
 from .mtrand import RandomState
 
@@ -10,7 +12,12 @@ BitGenerators = {'MT19937': MT19937,
                  'PCG64': PCG64,
                  'PCG64DXSM': PCG64DXSM,
                  'Philox': Philox,
+                 'Philox4x32': Philox4x32,
+                 'Philox2x32': Philox2x32,
+                 'Philox2x64': Philox2x64,
                  'SFC64': SFC64,
+                 'ChaCha': ChaCha,
+                 'Xoshiro256': Xoshiro256,
                  }
 
 
