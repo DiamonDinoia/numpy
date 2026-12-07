@@ -1,0 +1,5 @@
+[wrap-git]
+url = https://github.com/simd-labs/simdrng.git
+revision = daecb6402a6655f9ee005900cbd32cb0f8e351de
+depth = 1
+patch_directory = simdrng

@@ -1,0 +1,5 @@
+[wrap-git]
+url = https://github.com/flatironinstitute/poet.git
+revision = d5a86a2de13cbe2283bb6c51e4dc2f5170196278
+depth = 1
+patch_directory = poet
