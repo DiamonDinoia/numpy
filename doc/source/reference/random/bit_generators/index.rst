@@ -30,13 +30,19 @@ The included BitGenerators are:
 * Philox - A counter-based generator capable of being advanced an
   arbitrary number of steps or generating independent streams. See the
   `Random123`_ page for more details about this class of bit generators.
-* SFC64 - A fast generator based on random invertible mappings. Usually the
-  fastest generator of the four. See the `SFC author's page`_ for (a little)
-  more detail.
+  Philox4x32, Philox2x32 and Philox2x64 are the other Random123 widths.
+  The Philox blocks are generated with SIMD instructions.
+* ChaCha - The ChaCha stream cipher core with 8, 12 or 20 rounds, a
+  counter-based generator. The blocks are generated with SIMD instructions.
+* Xoshiro256 - xoshiro256++ over 8 interleaved lanes, generated with SIMD
+  instructions. See the `xoshiro page`_ for more details.
+* SFC64 - A fast generator based on random invertible mappings. See the
+  `SFC author's page`_ for (a little) more detail.
 
 .. _`PCG author's page`: https://www.pcg-random.org/
 .. _`Random123`: https://www.deshawresearch.com/resources_random123.html
 .. _`SFC author's page`: https://pracrand.sourceforge.net/RNG_engines.txt
+.. _`xoshiro page`: https://prng.di.unimi.it/
 
 .. autosummary::
     :toctree: generated/
@@ -46,11 +52,13 @@ The included BitGenerators are:
 .. toctree::
     :maxdepth: 1
 
+    ChaCha <chacha>
     MT19937 <mt19937>
     PCG64 <pcg64>
     PCG64DXSM <pcg64dxsm>
     Philox <philox>
     SFC64 <sfc64>
+    Xoshiro256 <xoshiro256>
 
 .. _seeding_and_entropy:
 
