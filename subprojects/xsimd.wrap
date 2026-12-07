@@ -1,0 +1,5 @@
+[wrap-git]
+url = https://github.com/xtensor-stack/xsimd.git
+revision = 45f13a7c55824b95acbb7f209cb52989abd2417a
+depth = 1
+patch_directory = xsimd
