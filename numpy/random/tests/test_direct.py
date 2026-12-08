@@ -1,4 +1,6 @@
+import functools
 import os
+import pickle
 import sys
 from os.path import join
 
@@ -10,10 +12,15 @@ from numpy.random import (
     PCG64,
     PCG64DXSM,
     SFC64,
+    ChaCha,
     Generator,
     Philox,
+    Philox2x32,
+    Philox2x64,
+    Philox4x32,
     RandomState,
     SeedSequence,
+    Xoshiro256,
     default_rng,
 )
 from numpy.random._common import interface
@@ -224,6 +231,206 @@ def test_non_spawnable():
 
     with pytest.raises(TypeError, match="The underlying SeedSequence"):
         rng.bit_generator.spawn(5)
+
+
+# Pure-Python references for the simdrng BitGenerators. Each one is pinned to
+# known answers from an independent implementation in the test_reference_* tests.
+M32 = 2**32 - 1
+M64 = 2**64 - 1
+
+
+def _rotl(x, k, bits):
+    return ((x << k) | (x >> (bits - k))) & ((1 << bits) - 1)
+
+
+def _xoshiro256pp_next(s):
+    # xoshiro256++, Blackman and Vigna, xoshiro256plusplus.c
+    result = (_rotl((s[0] + s[3]) & M64, 23, 64) + s[0]) & M64
+    t = (s[1] << 17) & M64
+    s[2] ^= s[0]
+    s[3] ^= s[1]
+    s[1] ^= s[2]
+    s[0] ^= s[3]
+    s[2] ^= t
+    s[3] = _rotl(s[3], 45, 64)
+    return result
+
+
+_XOSHIRO256_JUMP = (0x180ec6d33cfd0aba, 0xd5a61266f0c9392c,
+                    0xa9582618e03fc9aa, 0x39abdc4529b1661c)
+
+
+def _xoshiro256pp_jump(s):
+    acc = [0, 0, 0, 0]
+    for word in _XOSHIRO256_JUMP:
+        for b in range(64):
+            if (word >> b) & 1:
+                acc = [a ^ x for a, x in zip(acc, s)]
+            _xoshiro256pp_next(s)
+    s[:] = acc
+
+
+def _xoshiro256_lanes(seed):
+    lane = [int(v) for v in SeedSequence(seed).generate_state(4, np.uint64)]
+    lanes = []
+    for _ in range(8):
+        lanes.append(list(lane))
+        _xoshiro256pp_jump(lane)
+    return lanes
+
+
+def xoshiro256_reference(seed, count):
+    """Xoshiro256: 8 lanes, lane i is the seeded state after i jumps."""
+    lanes = _xoshiro256_lanes(seed)
+    return np.array([_xoshiro256pp_next(lanes[i % 8]) for i in range(count)],
+                    dtype=np.uint64)
+
+
+def _chacha_block(key, counter, nonce, rounds):
+    """One ChaCha block (Bernstein 2008) as 8 little-endian 64-bit values."""
+    st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, *key,
+          counter & M32, counter >> 32, nonce & M32, nonce >> 32]
+    x = list(st)
+
+    def quarter(a, b, c, d):
+        x[a] = (x[a] + x[b]) & M32
+        x[d] = _rotl(x[d] ^ x[a], 16, 32)
+        x[c] = (x[c] + x[d]) & M32
+        x[b] = _rotl(x[b] ^ x[c], 12, 32)
+        x[a] = (x[a] + x[b]) & M32
+        x[d] = _rotl(x[d] ^ x[a], 8, 32)
+        x[c] = (x[c] + x[d]) & M32
+        x[b] = _rotl(x[b] ^ x[c], 7, 32)
+
+    for _ in range(rounds // 2):
+        quarter(0, 4, 8, 12)
+        quarter(1, 5, 9, 13)
+        quarter(2, 6, 10, 14)
+        quarter(3, 7, 11, 15)
+        quarter(0, 5, 10, 15)
+        quarter(1, 6, 11, 12)
+        quarter(2, 7, 8, 13)
+        quarter(3, 4, 9, 14)
+    out = [(a + b) & M32 for a, b in zip(x, st)]
+    return [out[2 * i] | out[2 * i + 1] << 32 for i in range(8)]
+
+
+def chacha_reference(seed, rounds, count):
+    """ChaCha stream: key from SeedSequence, counter and nonce 0."""
+    key = [int(v) for v in SeedSequence(seed).generate_state(8, np.uint32)]
+    out = []
+    counter = 0
+    while len(out) < count:
+        out += _chacha_block(key, counter, 0, rounds)
+        counter += 1
+    return np.array(out[:count], dtype=np.uint64)
+
+
+# (N, W): multipliers and key increments, Salmon et al. 2011 (Random123).
+_PHILOX = {
+    (4, 32): ((0xD2511F53, 0xCD9E8D57), (0x9E3779B9, 0xBB67AE85)),
+    (2, 32): ((0xD256D193,), (0x9E3779B9,)),
+    (4, 64): ((0xD2E7470EE14C6C93, 0xCA5A826395121157),
+              (0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B)),
+    (2, 64): ((0xD2B74407B1CE6E93,), (0x9E3779B97F4A7C15,)),
+}
+
+
+def _philox_block(n, w, ctr, key, rounds=10):
+    mask = (1 << w) - 1
+    mul, bump = _PHILOX[n, w]
+    x, k = list(ctr), list(key)
+    for r in range(rounds):
+        if r:
+            k = [(ki + bi) & mask for ki, bi in zip(k, bump)]
+        p0 = mul[0] * x[0]
+        if n == 2:
+            x = [(p0 >> w) ^ k[0] ^ x[1], p0 & mask]
+        else:
+            p1 = mul[1] * x[2]
+            x = [(p1 >> w) ^ x[1] ^ k[0], p1 & mask,
+                 (p0 >> w) ^ x[3] ^ k[1], p0 & mask]
+    return x
+
+
+def _philox_values(n, w, counter, key):
+    """The 64-bit values of the block at the integer counter."""
+    mask = (1 << w) - 1
+    blk = _philox_block(n, w, [(counter >> (w * i)) & mask for i in range(n)], key)
+    if w == 64:
+        return blk
+    return [blk[2 * i] | blk[2 * i + 1] << 32 for i in range(n // 2)]
+
+
+def philox_reference(n, w, key, count, counter=0):
+    """numpy's Philox stream: the blocks at counter + 1, counter + 2, ..."""
+    out = []
+    while len(out) < count:
+        counter = (counter + 1) % (1 << (n * w))
+        out += _philox_values(n, w, counter, key)
+    return np.array(out[:count], dtype=np.uint64)
+
+
+def _philox_seed_key(n, w, seed):
+    word = np.uint64 if w == 64 else np.uint32
+    return [int(v) for v in SeedSequence(seed).generate_state(n // 2, word)]
+
+
+def test_reference_xoshiro256pp():
+    # Output of xoshiro256plusplus.c (prng.di.unimi.it) for s = (1, 2, 3, 4).
+    s = [1, 2, 3, 4]
+    assert [_xoshiro256pp_next(s) for _ in range(4)] == [
+        0x0000000002800001, 0x0000000003800067,
+        0x000cc00003800067, 0x000cc201994400b2]
+    _xoshiro256pp_jump(s)
+    assert [_xoshiro256pp_next(s) for _ in range(4)] == [
+        0x966bdceb5c423710, 0x78770c15d47e19ea,
+        0x84cfaae73aa9756a, 0x62408345715a13e6]
+
+
+def test_reference_chacha20():
+    # Monocypher crypto_chacha20_djb keystream: key bytes 0..31, nonce bytes
+    # 1..8, blocks 7 and 8, read as little-endian 64-bit values.
+    key = [int.from_bytes(bytes(range(4 * i, 4 * i + 4)), 'little')
+           for i in range(8)]
+    nonce = int.from_bytes(bytes(range(1, 9)), 'little')
+    expected = [
+        0x874e1bd51aba475b, 0x609d4f385259c91a, 0x6b9eaabae367ea67,
+        0xc434743fb314b687, 0x6cc5243642e53d96, 0x86b35267f47e93e7,
+        0x6723d93d1e9b666e, 0x9264a8fade62caf0, 0x8ae39296d9586ccb,
+        0xab10840eaac5be5c, 0xedea8e7cbc38d002, 0x2d32c047ac703c0c,
+        0x7f782892d27d58aa, 0x486ca78bfbac4e6f, 0xe1b6071d38505f88,
+        0x336c564776f44872]
+    got = _chacha_block(key, 7, nonce, 20) + _chacha_block(key, 8, nonce, 20)
+    assert got == expected
+
+
+def test_reference_philox():
+    # Random123 known-answer vectors (kat_vectors).
+    assert _philox_block(4, 32, [0] * 4, [0, 0]) == [
+        0x6627e8d5, 0xe169c58d, 0xbc57ac4c, 0x9b00dbd8]
+    assert _philox_block(4, 32, [0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344],
+                         [0xa4093822, 0x299f31d0]) == [
+        0xd16cfe09, 0x94fdcceb, 0x5001e420, 0x24126ea1]
+    assert _philox_block(2, 32, [0, 0], [0]) == [0xff1dae59, 0x6cd10df2]
+    assert _philox_block(2, 32, [0x243f6a88, 0x85a308d3], [0x13198a2e]) == [
+        0xdd7ce038, 0xf62a4c12]
+    assert _philox_block(4, 64, [0] * 4, [0, 0]) == [
+        0x16554d9eca36314c, 0xdb20fe9d672d0fdc,
+        0xd7e772cee186176b, 0x7e68b68aec7ba23b]
+    assert _philox_block(4, 64, [M64] * 4, [M64, M64]) == [
+        0x87b092c3013fe90b, 0x438c3c67be8d0224,
+        0x9cc7d7c69cd777b6, 0xa09caebf594f0ba0]
+    assert _philox_block(2, 64, [0, 0], [0]) == [
+        0xca00a0459843d731, 0x66c24222c9a845b5]
+    assert _philox_block(2, 64, [M64, M64], [M64]) == [
+        0x65b021d60cd8310f, 0x4d02f3222f86df20]
+    # The reference also gives numpy's original Philox test set.
+    with open(join(pwd, './data/philox-testset-1.csv')) as csv:
+        seed = int(csv.readline().split(',')[1], 0)
+        data = [int(line.split(',')[1], 0) for line in csv]
+    assert_equal(philox_reference(4, 64, _philox_seed_key(4, 64, seed), 1000),
+                 np.array(data, dtype=np.uint64))
 
 
 class Base:
@@ -456,6 +663,272 @@ class TestPhilox(Base):
             bit_generator.state = state
         state["buffer_pos"] = original_position
         bit_generator.state = state  # Should not raise
+
+
+class Next32:
+    """next_uint32 gives the low, then the high half of one 64-bit value."""
+
+    def test_next_uint32(self):
+        seed = self.data1['seed']
+        raw = self.data1['data'][:4]
+        expected = np.empty(8, dtype=np.uint32)
+        expected[0::2] = raw & np.uint64(M32)
+        expected[1::2] = raw >> np.uint64(32)
+        gen = Generator(self.bit_generator(*seed))
+        first = gen.integers(0, 2**32, size=3, dtype=np.uint32)
+        assert_equal(first, expected[:3])
+        # The buffered high half survives a state round trip.
+        state = gen.bit_generator.state
+        assert state['has_uint32'] == 1
+        other = self.bit_generator()
+        other.state = state
+        rest = Generator(other).integers(0, 2**32, size=5, dtype=np.uint32)
+        assert_equal(rest, expected[3:])
+
+
+class PhiloxFamily(Next32):
+    number = width = None
+
+    @classmethod
+    def setup_family(cls, bit_generator, number, width):
+        cls.bit_generator = bit_generator
+        cls.number, cls.width = number, width
+        cls.bits = 64
+        cls.dtype = np.uint64
+        for name, seed in (('data1', 0xdeadbeaf), ('data2', 0x0)):
+            key = _philox_seed_key(number, width, seed)
+            setattr(cls, name, {'seed': [seed],
+                                'data': philox_reference(number, width, key, 1000)})
+        cls.seed_error_type = TypeError
+        cls.invalid_init_types = []
+        cls.invalid_init_values = [(1, None, 1), (-1,),
+                                   (None, None, 2 ** (number * width) + 1)]
+
+    def _key(self, bit_generator):
+        return [int(k) for k in bit_generator.state['state']['key']]
+
+    test_set_key = TestPhilox.test_set_key
+
+    def test_valid_buffer_position(self):
+        values = self.number * self.width // 64
+        bit_generator = self.bit_generator(*self.data1['seed'])
+        state = bit_generator.state
+        for bad in (0, values + 1):
+            state['buffer_pos'] = bad
+            with pytest.raises(ValueError,
+                               match=f"buffer_pos must be between 1 and {values}"):
+                bit_generator.state = state
+        state['buffer_pos'] = values
+        bit_generator.state = state
+
+    def test_advance_and_jumped(self):
+        n, w = self.number, self.width
+        bits = n * w
+        key = self._key(self.bit_generator(1234))
+        # random_raw(3) leaves the counter at the block of the third value.
+        used = -(-3 // (bits // 64))
+        for delta in (1, 7, 2**31 + 3, 2**(bits - 1) + 5):
+            bit_generator = self.bit_generator(key=key[0] if n == 2 else
+                                               key[0] | key[1] << w)
+            bit_generator.random_raw(3)
+            bit_generator.advance(delta)
+            assert_equal(bit_generator.random_raw(9),
+                         philox_reference(n, w, key, 9, counter=used + delta))
+        jumped = self.bit_generator(1234).jumped(3)
+        assert_equal(jumped.random_raw(9),
+                     philox_reference(n, w, key, 9, counter=3 << (bits // 2)))
+
+    def test_state_machine(self):
+        # numpy's original Philox: the stream drains buffer[buffer_pos:],
+        # then fills the buffer with the block at counter + 1.
+        n, w = self.number, self.width
+        values = n * w // 64
+        driver = np.random.default_rng(12345)
+        bit_generator = self.bit_generator(4321)
+        key = self._key(bit_generator)
+        counter, buffer, pos = 0, [0] * values, values
+        for step in range(300):
+            k = int(driver.integers(0, 3 * values + 2))
+            expected = []
+            for _ in range(k):
+                if pos == values:
+                    counter = (counter + 1) % (1 << (n * w))
+                    buffer, pos = _philox_values(n, w, counter, key), 0
+                expected.append(buffer[pos])
+                pos += 1
+            assert_equal(bit_generator.random_raw(k),
+                         np.array(expected, dtype=np.uint64))
+            state = bit_generator.state
+            got = sum(int(c) << (w * i)
+                      for i, c in enumerate(state['state']['counter']))
+            assert got == counter
+            assert state['buffer_pos'] == pos
+            assert_equal(state['buffer'], np.array(buffer, dtype=np.uint64))
+            if step % 7 == 0:
+                # A buffer that is not the block at counter is drained first.
+                buffer = [int(v) for v in driver.integers(0, 2**63, size=values)]
+                pos = int(driver.integers(1, values + 1))
+                state['buffer'] = np.array(buffer, dtype=np.uint64)
+                state['buffer_pos'] = pos
+            if step % 7 == 0 or step % 3 == 0:
+                bit_generator = self.bit_generator()
+                bit_generator.state = state
+
+    def test_state_at_cache_boundary(self):
+        # The SIMD backend generates 256 values at a time. Read the state
+        # before, at and after a refill, with and without a buffer to drain.
+        n, w = self.number, self.width
+        values = n * w // 64
+        for pos in (1, values):
+            for m in (255, 256, 257, 512):
+                bit_generator = self.bit_generator(4321)
+                key = self._key(bit_generator)
+                state = bit_generator.state
+                state['buffer_pos'] = pos
+                bit_generator.state = state
+                # Drain the buffer, then m values from the blocks 1, 2, ...
+                bit_generator.random_raw(values - pos + m)
+                state = bit_generator.state
+                counter = (m - 1) // values + 1
+                got = sum(int(c) << (w * i)
+                          for i, c in enumerate(state['state']['counter']))
+                assert got == counter
+                assert state['buffer_pos'] == (m - 1) % values + 1
+                assert_equal(state['buffer'],
+                             np.array(_philox_values(n, w, counter, key),
+                                      dtype=np.uint64))
+
+
+class TestPhilox4x32(PhiloxFamily, Base):
+    @classmethod
+    def setup_class(cls):
+        cls.setup_family(Philox4x32, 4, 32)
+
+
+class TestPhilox2x32(PhiloxFamily, Base):
+    @classmethod
+    def setup_class(cls):
+        cls.setup_family(Philox2x32, 2, 32)
+
+
+class TestPhilox2x64(PhiloxFamily, Base):
+    @classmethod
+    def setup_class(cls):
+        cls.setup_family(Philox2x64, 2, 64)
+
+
+class TestPhilox4x64(PhiloxFamily, Base):
+    # Philox again, against the Python reference and the state machine.
+    @classmethod
+    def setup_class(cls):
+        cls.setup_family(Philox, 4, 64)
+
+
+class TestChaCha(Next32, Base):
+    rounds = 20
+
+    @classmethod
+    def setup_class(cls):
+        make = functools.partial(ChaCha, rounds=cls.rounds)
+        make.__name__ = 'ChaCha'
+        cls.bit_generator = staticmethod(make)
+        cls.bits = 64
+        cls.dtype = np.uint64
+        cls.data1 = {'seed': [0xdeadbeaf],
+                     'data': chacha_reference(0xdeadbeaf, cls.rounds, 1000)}
+        cls.data2 = {'seed': [0x0], 'data': chacha_reference(0x0, cls.rounds, 1000)}
+        cls.seed_error_type = (ValueError, TypeError)
+        cls.invalid_init_types = [(3.2,), ([None],), (1, None)]
+        cls.invalid_init_values = [(-1,)]
+
+    def test_rounds(self):
+        bit_generator = self.bit_generator(1)
+        assert bit_generator.rounds == self.rounds
+        assert bit_generator.state['rounds'] == self.rounds
+        with pytest.raises(ValueError, match="rounds must be 8, 12 or 20"):
+            ChaCha(rounds=10)
+
+    def test_pickle_keeps_rounds(self):
+        bit_generator = self.bit_generator(5)
+        bit_generator.random_raw(13)
+        reloaded = pickle.loads(pickle.dumps(bit_generator))
+        assert reloaded.rounds == self.rounds
+        assert_equal(reloaded.random_raw(50), bit_generator.random_raw(50))
+
+    def test_state_positions(self):
+        # Small k, then k around the 256-value refills of the SIMD backend.
+        for k in [*range(20), 255, 256, 257, 512, 1000]:
+            bit_generator = self.bit_generator(7)
+            bit_generator.random_raw(k)
+            state = bit_generator.state
+            assert state['state']['counter'] == k // 8
+            assert state['state']['block_pos'] == k % 8
+            other = ChaCha()
+            other.state = state
+            assert_equal(other.random_raw(20), bit_generator.random_raw(20))
+
+    def test_spawn_keeps_rounds(self):
+        parent = self.bit_generator(7)
+        for child, seq in zip(parent.spawn(2), SeedSequence(7).spawn(2)):
+            assert child.rounds == self.rounds
+            assert_equal(child.random_raw(9),
+                         ChaCha(seq, rounds=self.rounds).random_raw(9))
+        child = Generator(parent).spawn(1)[0].bit_generator
+        assert child.rounds == self.rounds
+
+    def test_valid_block_position(self):
+        bit_generator = self.bit_generator(7)
+        state = bit_generator.state
+        for bad in (-1, 8):
+            state['state']['block_pos'] = bad
+            with pytest.raises(ValueError, match="block_pos must be between 0 and 7"):
+                bit_generator.state = state
+
+
+class TestChaCha8(TestChaCha):
+    rounds = 8
+
+
+class TestChaCha12(TestChaCha):
+    rounds = 12
+
+
+class TestXoshiro256(Next32, Base):
+    @classmethod
+    def setup_class(cls):
+        cls.bit_generator = Xoshiro256
+        cls.bits = 64
+        cls.dtype = np.uint64
+        cls.data1 = {'seed': [0xdeadbeaf],
+                     'data': xoshiro256_reference(0xdeadbeaf, 1000)}
+        cls.data2 = {'seed': [0x0], 'data': xoshiro256_reference(0x0, 1000)}
+        cls.seed_error_type = (ValueError, TypeError)
+        cls.invalid_init_types = [(3.2,), ([None],), (1, None)]
+        cls.invalid_init_values = [(-1,)]
+
+    def test_seeded_lanes(self):
+        state = Xoshiro256(0xdeadbeaf).state
+        assert state['buffer_pos'] == 256
+        lanes = _xoshiro256_lanes(0xdeadbeaf)
+        assert_equal(state['state']['s'], np.array(lanes, dtype=np.uint64).T)
+
+    def test_state_positions(self):
+        for k in (0, 1, 255, 256, 257, 1000):
+            bit_generator = Xoshiro256(9)
+            bit_generator.random_raw(k)
+            state = bit_generator.state
+            other = Xoshiro256()
+            other.state = state
+            assert_equal(other.random_raw(600), bit_generator.random_raw(600))
+
+    def test_valid_buffer_position(self):
+        bit_generator = Xoshiro256(9)
+        state = bit_generator.state
+        for bad in (0, 257):
+            state['buffer_pos'] = bad
+            with pytest.raises(ValueError,
+                               match="buffer_pos must be between 1 and 256"):
+                bit_generator.state = state
 
 
 class TestPCG64(Base):

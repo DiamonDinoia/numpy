@@ -47,7 +47,7 @@ classifiers = [
 #         - libgfortran : GPL-3.0-with-GCC-exception                (all except arm64 macOS>=14)
 #         The licenses for these vendored components are dynamically included
 #         in the build process for PyPI wheels.
-license = 'BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0'
+license = 'BSD-3-Clause AND BSD-3-Clause-Attribution AND 0BSD AND MIT AND CC0-1.0'
 license-files = [
     'LICENSE.txt',                                       # BSD-3-Clause
     'numpy/_core/src/common/pythoncapi-compat/COPYING',  # 0BSD
@@ -65,6 +65,9 @@ license-files = [
     'numpy/random/src/philox/LICENSE.md',                # BSD-3-Clause
     'numpy/random/src/sfc64/LICENSE.md',                 # MIT
     'numpy/random/src/splitmix64/LICENSE.md',            # CC0-1.0
+    'subprojects/packagefiles/simdrng-LICENSE.txt',      # BSD-3-Clause-Attribution (simdrng, linked statically)
+    'subprojects/packagefiles/xsimd-LICENSE.txt',        # BSD-3-Clause (xsimd, header-only)
+    'subprojects/packagefiles/poet-LICENSE.txt',         # MIT (poet, header-only)
 ]
 # The license files below apply only to files in the repo and sdist, not to
 # installed `numpy` packages or wheels (build/doc tools don't affect the

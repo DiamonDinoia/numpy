@@ -65,7 +65,6 @@ random_pyx_sources = [
   ['_mt19937', ['_mt19937.pyx', 'src/mt19937/mt19937.c', 'src/mt19937/mt19937-jump.c'],
     [], [npyrandom_lib]
   ],
-  ['_philox', ['_philox.pyx', 'src/philox/philox.c'], [], [npyrandom_lib]],
   ['_pcg64', ['_pcg64.pyx', 'src/pcg64/pcg64.c'], ['-U__GNUC_GNU_INLINE__'], [npyrandom_lib]],
   ['_sfc64', ['_sfc64.pyx', 'src/sfc64/sfc64.c'], [], [npyrandom_lib]],
   ['bit_generator', 'bit_generator.pyx', [], [npyrandom_lib]],
@@ -94,6 +93,27 @@ foreach gen: random_pyx_sources
   )
 endforeach
 
+# BitGenerators on simdrng (C++20 SIMD generators), fetched by subprojects/simdrng.wrap.
+simdrng_dep = subproject('simdrng').get_variable('simdrng_dep')
+foreach gen: [
+  ['_philox', ['_philox.pyx', 'src/philox/philox.cpp']],
+  ['_chacha', ['_chacha.pyx', 'src/chacha/chacha.cpp']],
+  ['_xoshiro256', ['_xoshiro256.pyx', 'src/xoshiro256/xoshiro256.cpp']],
+]
+  py.extension_module(gen[0],
+    [gen[1], _cython_tree, _cython_tree_random],
+    c_args: c_args_random,
+    include_directories: 'src',
+    dependencies: [np_core_dep, simdrng_dep],
+    link_with: npyrandom_lib,
+    override_options: ['cpp_std=c++20'],
+    install: true,
+    subdir: 'numpy/random',
+    cython_args: cython_args,
+    limited_api: py_limited_api,
+  )
+endforeach
+
 # Install Python sources, stub files, tests, examples and license
 # ---------------------------------------------------------------
 py.install_sources(
@@ -102,6 +122,7 @@ py.install_sources(
     '__init__.py',
     '__init__.pyi',
     '_bounded_integers.pyi',
+    '_chacha.pyi',
     '_common.pxd',
     '_common.pyi',
     '_generator.pyi',
@@ -111,6 +132,7 @@ py.install_sources(
     '_pickle.pyi',
     '_philox.pyi',
     '_sfc64.pyi',
+    '_xoshiro256.pyi',
     'bit_generator.pxd',
     'bit_generator.pyi',
     'c_distributions.pxd',
