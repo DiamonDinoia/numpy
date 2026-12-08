@@ -62,7 +62,7 @@ env:
 
 jobs:
   openblas32_nightly:
-    if: github.repository == 'numpy/numpy' && github.base_ref == 'main'
+    if: true && github.base_ref == 'main'
     runs-on: ubuntu-24.04
     name: "Test Linux (nightly OpenBLAS)"
     steps:
@@ -107,7 +107,7 @@ jobs:
 
 
   openblas_no_pkgconfig_fedora:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     container: fedora:39
     name: "OpenBLAS (Fedora, no pkg-config, LP64/ILP64)"
@@ -143,7 +143,7 @@ jobs:
 
 
   flexiblas_fedora:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     container: fedora:39
     name: "FlexiBLAS (LP64, ILP64 on Fedora)"
@@ -179,7 +179,7 @@ jobs:
 
 
   openblas_cmake:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     name: "OpenBLAS with CMake"
     steps:
@@ -208,7 +208,7 @@ jobs:
 
 
   netlib-debian:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     name: "Debian libblas/liblapack"
     steps:
@@ -238,7 +238,7 @@ jobs:
 
 
   netlib-split:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     container: opensuse/tumbleweed # zizmor: ignore[unpinned-images]
     name: "OpenSUSE Netlib BLAS/LAPACK"
@@ -272,7 +272,7 @@ jobs:
 
 
   mkl:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     name: "MKL (LP64, ILP64, SDL)"
     steps:
@@ -336,7 +336,7 @@ jobs:
       run: spin test -- numpy/linalg --timeout=600 --durations=10
 
   blis:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-latest
     name: "BLIS"
     steps:
@@ -373,7 +373,7 @@ jobs:
       run: spin test -- numpy/linalg --timeout=600 --durations=10
 
   atlas:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ubuntu-24.04
     name: "ATLAS"
     steps:
