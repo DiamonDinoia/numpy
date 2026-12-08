@@ -23,7 +23,7 @@ jobs:
     name: Clang-cl, x86-64, fast, openblas32
     runs-on: windows-2022
     # To enable this job on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,7 +81,7 @@ jobs:
             architecture: arm64
             python_version: '3.13'
     # To enable this job on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,7 +145,7 @@ jobs:
             pyver: '3.13'
 
     # To enable this job on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
