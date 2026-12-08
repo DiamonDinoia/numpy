@@ -25,7 +25,7 @@ jobs:
   aarch64_conda:
     name: macOS aarch64 conda
     # To enable this workflow on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: macos-26
     strategy:
       fail-fast: false
@@ -111,7 +111,7 @@ jobs:
   accelerate:
     name: Accelerate - ${{ matrix.build_runner[1] }} - ${{ matrix.version }}
     # To enable this workflow on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ${{ matrix.build_runner[0] }}
     env:
       CCACHE_MAXSIZE: 500M

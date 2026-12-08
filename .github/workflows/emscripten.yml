@@ -27,7 +27,7 @@ jobs:
     name: Pyodide test
     runs-on: ubuntu-24.04
     # To enable this workflow on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     strategy:
       fail-fast: false
       matrix:

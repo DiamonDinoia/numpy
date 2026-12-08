@@ -27,7 +27,7 @@ jobs:
   build_wheels:
     name: Build wheel ${{ matrix.python }}-${{ matrix.buildplat[1] }}-${{ matrix.buildplat[2] }}
     # To enable this job on a fork, comment out:
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: ${{ matrix.buildplat[0] }}
     strategy:
       fail-fast: false
@@ -111,7 +111,7 @@ jobs:
 
   build_ios_wheels:
     name: Build wheels cp314-iOS-arm64-accelerate (device and simulator)
-    if: github.repository == 'numpy/numpy'
+    if: true
     runs-on: macos-26
     env:
       # ACCELERATE_NEW_LAPACK with ILP64 requires iOS 16.4 or higher.
