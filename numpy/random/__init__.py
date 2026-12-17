@@ -15,11 +15,16 @@ default_rng     Default constructor for ``Generator``
 ============================================= ===
 BitGenerator Streams that work with Generator
 --------------------------------------------- ---
+ChaCha
 MT19937
 PCG64
 PCG64DXSM
 Philox
+Philox4x32
+Philox2x32
+Philox2x64
 SFC64
+Xoshiro256
 ============================================= ===
 
 ============================================= ===
@@ -178,16 +183,19 @@ __all__ = [
 
 # add these for module-freeze analysis (like PyInstaller)
 from . import _bounded_integers, _common, _pickle
+from ._chacha import ChaCha
 from ._generator import Generator, default_rng
 from ._mt19937 import MT19937
 from ._pcg64 import PCG64, PCG64DXSM
-from ._philox import Philox
+from ._philox import Philox, Philox2x32, Philox2x64, Philox4x32
 from ._sfc64 import SFC64
+from ._xoshiro256 import Xoshiro256
 from .bit_generator import BitGenerator, SeedSequence
 from .mtrand import *
 
 __all__ += ['Generator', 'RandomState', 'SeedSequence', 'MT19937',
-            'Philox', 'PCG64', 'PCG64DXSM', 'SFC64', 'default_rng',
+            'Philox', 'Philox4x32', 'Philox2x32', 'Philox2x64', 'PCG64',
+            'PCG64DXSM', 'SFC64', 'ChaCha', 'Xoshiro256', 'default_rng',
             'BitGenerator']
 
 
