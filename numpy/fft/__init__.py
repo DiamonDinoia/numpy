@@ -54,6 +54,27 @@ Helper routines
    ifftshift Inverse of fftshift.
 
 
+Other FFT libraries
+-------------------
+
+The libraries below also work on NumPy arrays and can be faster than
+`numpy.fft`. Which one is fastest depends on the transform size, the data type,
+the hardware and how often the same transform runs.
+
+- `scipy.fft` runs independent 1-D transforms in parallel with its ``workers``
+  argument, and accepts other libraries as backends.
+- `pyFFTW <https://pyfftw.readthedocs.io/>`__ wraps FFTW. The modules
+  ``pyfftw.interfaces.numpy_fft`` and ``pyfftw.interfaces.scipy_fft`` follow
+  the `numpy.fft` and `scipy.fft` interfaces.
+- `mkl_fft <https://github.com/IntelPython/mkl_fft>`__ uses Intel oneMKL. The
+  modules ``mkl_fft.interfaces.numpy_fft`` and
+  ``mkl_fft.interfaces.scipy_fft`` are replacements for `numpy.fft` and for a
+  subset of `scipy.fft`.
+- `ducc0 <https://pypi.org/project/ducc0/>`__ provides ``ducc0.fft``, an
+  evolution of pocketfft with optional multithreading for all transforms except
+  short 1-D ones.
+
+
 Background information
 ----------------------
 
